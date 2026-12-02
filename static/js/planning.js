@@ -349,6 +349,25 @@
         return schedule.board_foods || [];
     }
 
+    // 排敏方式由家长选：同科已通过的食物按纯新严苛排（strict_screening）还是并行排敏（可与新食物同期）。
+    // 并行的就是原来的半新规则；选了严苛的在排期、冲突、每日名额上都按纯新对待
+    const parallelFood = food => !!food?.family_passed && !food.strict_screening;
+    const SCREENING_MODE_HINT = '严苛：按纯新对待，独占观察期，挤占的现有排敏顺延。并行：可与新食物同期排敏，不挤占现有排敏。';
+
+    // 排敏方式的两个选项；点击回调收到 true=严苛 / false=并行
+    function screeningModeChips(current, onPick) {
+        const group = node('div', '', 'planning-chip-group');
+        [[true, '严苛排敏'], [false, '并行排敏']].forEach(([value, label]) => {
+            const chip = button(label, () => {
+                onPick(value);
+                [...group.children].forEach(child => child.classList.remove('active'));
+                chip.classList.add('active');
+            }, 'planning-chip' + (value === current ? ' active' : ''));
+            group.append(chip);
+        });
+        return group;
+    }
+
     // ---------- 冲突与移动 ----------
 
     // 冲突提示：观察窗重叠可以一键重排收拢；同一天第一次吃的新食物超过两种的只能手动错开
@@ -925,7 +944,8 @@
             blockRows.push({
                 sort: block.start_date, days: block.days, block,
                 color: paletteMap[block.food_id] || 'seg-0',
-                suffix: `${block.stale ? ' · 已失效' : ''}`,
+                // 选了「严苛排敏」的同科已通过食物标出来（纯新本来就严苛，不标）
+                suffix: `${block.stale ? ' · 已失效' : ''}${block.strict && block.family_passed ? ' · 严苛' : ''}`,
                 merged: []
             });
         });
@@ -1137,7 +1157,7 @@
         start.min = addDays(schedule.today, 1);
         startLabel.append(start);
         body.append(startLabel);
-        const state = { days: block.days, meal: block.meal || 'lunch' };
+        const state = { days: block.days, meal: block.meal || 'lunch', strict: !!block.strict };
         const daysLabel = node('label', '观察天数（1–14 天）');
         daysLabel.append(daysStepper(state, 1, 14));
         body.append(daysLabel);
@@ -1153,6 +1173,12 @@
         });
         mealLabel.append(mealGroup);
         body.append(mealLabel);
+        // 排敏方式：同科已通过的食物由家长选严苛（按纯新）还是并行，随时能改；纯新本来就严苛，不出现
+        if (block.family_passed) {
+            const modeLabel = node('label', '排敏方式');
+            modeLabel.append(screeningModeChips(state.strict, value => { state.strict = value; }));
+            body.append(modeLabel, node('p', SCREENING_MODE_HINT, 'planning-hint'));
+        }
         const actions = node('div', '', 'planning-actions');
         actions.append(button('取消', closeDialog));
         actions.append(button('保存', async () => {
@@ -1161,7 +1187,9 @@
                 return;
             }
             const data = { start_date: start.value, days: state.days, meal: state.meal };
-            if (data.start_date === block.start_date && data.days === block.days) {
+            const modeChanged = block.family_passed && state.strict !== !!block.strict;
+            if (block.family_passed) data.strict = state.strict;
+            if (data.start_date === block.start_date && data.days === block.days && !modeChanged) {
                 closeDialog();
                 return;
             }
@@ -1171,8 +1199,10 @@
                 closeDialog();
                 const moved = data.start_date !== block.start_date;
                 const hint = conflictHint(result.conflicts);
-                toast(hint ? `排期已修改（${hint}）`
-                    : (moved ? `「${foodName(block.food_id)}」已改到 ${start.value.slice(5).replace('-', '/')}` : `「${foodName(block.food_id)}」排期已修改`));
+                const name = foodName(block.food_id);
+                const done = modeChanged ? `「${name}」已改为${state.strict ? '严苛' : '并行'}排敏`
+                    : (moved ? `「${name}」已改到 ${start.value.slice(5).replace('-', '/')}` : `「${name}」排期已修改`);
+                toast(hint ? `${done}（${hint}）` : done);
             } catch (error) {
                 message(`保存失败：${error.message}`, true);
             }
@@ -1200,10 +1230,11 @@
             return;
         }
         const body = node('div', '', 'planning-dialog-body');
-        // offset：「从次日开始」每点一次往后挪一天（避开「同一天第一次吃」的搭配问题）
-        const state = { food: null, days: board.settings?.observe_days_default || 3, strategy: 'defer', offset: 0 };
-        // 同科已有通过排敏的食物（后端 family_passed）：可以和其他新食物一起排敏，观察窗重叠不算冲突
-        const passedIds = new Set(board.foods.filter(food => food.family_passed).map(food => food.id));
+        // offset：「从次日开始」每点一次往后挪一天（避开「同一天第一次吃」的搭配问题）；
+        // strict：排敏方式，同科已通过的食物由家长选（预选这种食物上次选的，没选过=并行）
+        const state = { food: null, days: board.settings?.observe_days_default || 3, strategy: 'defer', offset: 0, strict: false };
+        // 按并行排敏对待的食物（后端 family_passed 且没选严苛）：可以和其他新食物一起排敏，观察窗重叠不算冲突
+        const passedIds = new Set(board.foods.filter(parallelFood).map(food => food.id));
 
         body.append(node('h3', '选择食物（未排敏）', 'planning-group-title'));
         const search = node('input', '', 'form-input');
@@ -1244,6 +1275,13 @@
         });
         mealLabel.append(mealGroup);
         body.append(mealLabel);
+
+        // 排敏方式：只对同科已通过的食物出现（纯新本来就严苛）
+        const modeLabel = node('label', '排敏方式');
+        const modeGroup = node('div', '', 'planning-chip-group');
+        const modeHint = node('p', SCREENING_MODE_HINT, 'planning-hint');
+        modeLabel.append(modeGroup);
+        body.append(modeLabel, modeHint);
 
         const preview = node('p', '', 'planning-hint');
         const strategyGroup = node('div', '', 'planning-chip-group');
@@ -1295,8 +1333,18 @@
             const start = adjustedStart();
             const { strict, together, startPure, startHalf } = overlapsFor(start);
             const dayLabel = `${Number(start.slice(5, 7))}月${Number(start.slice(8))}日`;
-            // 要插入的同科已通过的食物：与谁重叠都能同期排敏，不用选处理方式
-            const passed = !!state.food && passedIds.has(state.food.id);
+            // 排敏方式只对同科已通过的食物可选：并行的与谁重叠都能同期排敏，不用选处理方式（原来的半新规则）；
+            // 选了严苛的按纯新对待
+            const selectable = !!state.food && !!state.food.family_passed;
+            const passed = selectable && !state.strict;
+            const chosenStrict = selectable && state.strict;
+            modeLabel.hidden = modeHint.hidden = !selectable;
+            modeGroup.replaceChildren(screeningModeChips(state.strict, value => {
+                state.strict = value;
+                // 换了排敏方式，重叠处理回到默认的「现有排敏顺延」
+                state.strategy = 'defer';
+                refreshPreview();
+            }));
             // 搭配规则：同一天第一次吃的新食物最多两种（纯新最多一种）。这一天名额满了就不合适
             const already = [...startPure, ...startHalf];
             const clash = !!state.food && Math.max(0, 2 - Math.min(startPure.length, 1) - startHalf.length) === 0;
@@ -1304,8 +1352,13 @@
             let text = `从${dayLabel}开始` + (start !== addDays(dateStr, state.offset) ? '（已避开暂停段）' : '');
             if (passed) {
                 const others = [...strict, ...together];
-                text += others.length ? `，与 ${others.join('、')} 同期排敏（「${state.food.name}」同科已通过，不算冲突）` : '';
+                text += others.length ? `，与 ${others.join('、')} 同期排敏（并行排敏，不挤占现有排敏）` : '';
                 text += clash ? clashNote : (others.length ? '' : '（同科已通过，可与其他新食物同期排敏）');
+            } else if (chosenStrict) {
+                // 同科已通过、家长选了严苛排敏：按纯新对待
+                text += strict.length ? `，按严苛排敏，与 ${strict.join('、')} 的观察期重叠` : '，按严苛排敏，独占观察期';
+                if (together.length) text += `（与 ${together.join('、')} 同期的不算冲突）`;
+                text += clash ? clashNote : '';
             } else if (strict.length) {
                 text += `，与 ${strict.join('、')} 的观察期重叠` + (clash ? clashNote : '');
             } else if (together.length) {
@@ -1315,8 +1368,8 @@
             }
             preview.textContent = text;
             strategyGroup.replaceChildren();
-            // 同一天第一次吃太多的：可以改成从次日开始。纯新撞上别的纯新观察窗时，仍以顺延/保持重叠为主（提示里带上搭配问题）；
-            // 半新与纯新重叠本来就是允许的，不受它影响
+            // 同一天第一次吃太多的：可以改成从次日开始。纯新（和选了严苛的同科已通过食物）撞上别的纯新观察窗时，
+            // 仍以顺延/保持重叠为主（提示里带上搭配问题）；并行的与纯新重叠本来就是允许的，不受它影响
             const stagger = clash && (passed || !strict.length);
             strategyGroup.hidden = stagger ? false : (passed || !strict.length);
             if (stagger) {
@@ -1363,7 +1416,11 @@
         }
 
         function pick(food) {
+            // 换了食物，上一种食物的「保持重叠」不带过来，回到默认的「现有排敏顺延」
+            if (!state.food || state.food.id !== food.id) state.strategy = 'defer';
             state.food = food;
+            // 预选这种食物上次选的排敏方式（没选过=并行）
+            state.strict = !!food.strict_screening;
             renderFoods();
             refreshPreview();
             releaseSearch();
@@ -1379,7 +1436,7 @@
             // 💩 紧跟食物名；⚠️/队列中是状态后缀，排在它后面
             window.FoodBadge?.attach(option, food);
             option.append((food.is_high_allergen ? ' ⚠️' : '') + (food.in_queue ? ' · 队列中' : '')
-                + (food.family_passed ? ' · 可同期' : ''));
+                + (food.family_passed ? (food.strict_screening ? ' · 严苛排敏' : ' · 可同期') : ''));
             if (state.food && state.food.id === food.id) option.classList.add('active');
             return option;
         }
@@ -1414,19 +1471,23 @@
                 message('请先选择食物', true);
                 return;
             }
+            // 重叠处理方式原样发给服务端：严苛的按它顺延/保持；并行的不让现有排敏顺延，
+            // 没明确选「保持同一天」时由服务端避开名额已满的日子
+            const data = {
+                food_id: state.food.id,
+                start_date: adjustedStart(),
+                days: state.days,
+                strategy: state.strategy,
+                meal: chosenMeal.meal
+            };
+            if (state.food.family_passed) data.strict = state.strict;
             try {
-                const result = await api('blocks/insert', 'POST', {
-                    food_id: state.food.id,
-                    start_date: adjustedStart(),
-                    days: state.days,
-                    // 同科已通过的食物与其他排敏同期不算冲突：直接放上去，不让现有排敏顺延
-                    strategy: passedIds.has(state.food.id) ? 'overlap' : state.strategy,
-                    meal: chosenMeal.meal
-                });
+                const result = await api('blocks/insert', 'POST', data);
                 applySchedule(result);
                 closeDialog();
                 const hint = conflictHint(result.conflicts);
-                toast(`已插入排敏：${state.food.name}${hint ? `（${hint}）` : ''}`);
+                const mode = state.strict && state.food.family_passed ? '（严苛排敏）' : '';
+                toast(`已插入排敏：${state.food.name}${mode}${hint ? `（${hint}）` : ''}`);
             } catch (error) {
                 message(`插入失败：${error.message}`, true);
             }

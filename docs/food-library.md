@@ -31,6 +31,8 @@ Docker 构建包含 `food_library.py` 和 `food_entries.py`，原有 `data` 目�
 
 SQLite 版本 10：`baby-food.db` 从 9 升级时给 `foods` 加 `is_constipating` 列并按名单打标，不改动其他表和列。旧版服务不认识版本 10，回滚不能只切旧镜像，与此前各次升级相同。
 
+SQLite 版本 11（2026-12-02）：从 10 升级时给 `foods` 加排敏方式 `strict_screening INTEGER NOT NULL DEFAULT 0`（1=严苛排敏，0=并行），只加这一列、不回填，现有食物都是 0（并行），线上排期不受影响。同科已通过的食物由家长选按纯新严苛排还是并行排敏，规则见 `docs/screening-planning.md`「排敏方式由家长选」；接口在看板（`/api/screening/board`）和记录上下文（`/api/entries`）的食物上带布尔 `strict_screening`，由 `/api/screening/blocks/insert` 和 `/api/screening/blocks/:id` 的 `strict` 写入，辅食库的增删改不碰它。旧版服务不认识版本 11，回滚不能只切旧镜像。
+
 ## 接口
 
 | 方法 | 地址 | 内容 |

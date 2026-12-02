@@ -126,19 +126,22 @@
     // 同一天第一次吃的新食物最多两种，其中纯新最多一种（观察期里也不能有别的纯新）——出了反应才分得清是谁。
     // 只提醒不阻断：宝宝已经吃了的得能记下来，家长确认后照记。
     // starters：[{ id, name, strict }]，strict=按纯新算（重新尝试的过敏食物）；dateValue：这笔的日期（补记看当天）。
+    // 同科已通过但家长在排敏规划里选了「严苛排敏」的，也按纯新算（看板 food.strict_screening）。
     async function confirmScreeningStart(starters, dateValue = today()) {
         if (!starters.length) return true;
         const board = await api('screening/board');
-        const half = id => board.foods.some(food => food.id === id && food.family_passed);
+        const half = id => board.foods.some(food => food.id === id && food.family_passed && !food.strict_screening);
         const ids = starters.map(item => item.id);
         const newPure = starters.filter(item => item.strict || !half(item.id));
         const newHalf = starters.filter(item => !item.strict && half(item.id));
         const names = items => items.map(item => item.name);
+        // 按纯新对待的：同科没通过的，或者同科已通过但选了严苛排敏的
+        const strictFood = food => !food.family_passed || !!food.strict_screening;
         // 当天别的第一次吃 = 进行中的观察从当天开始
         const firstEaten = board.foods.filter(food => food.status === 'screening'
             && food.start_date === dateValue && !ids.includes(food.id));
-        const otherPure = firstEaten.filter(food => !food.family_passed).map(food => food.name);
-        const otherHalf = firstEaten.filter(food => food.family_passed).map(food => food.name);
+        const otherPure = firstEaten.filter(strictFood).map(food => food.name);
+        const otherHalf = firstEaten.filter(food => !strictFood(food)).map(food => food.name);
         const dayLabel = dateValue === today() ? '今天'
             : `${Number(dateValue.slice(5, 7))}月${Number(dateValue.slice(8))}日`;
         if (newPure.length >= 2) {
@@ -146,7 +149,7 @@
         }
         if (newPure.length) {
             const other = board.foods.find(food => food.status === 'screening'
-                && !food.family_passed && !ids.includes(food.id));
+                && strictFood(food) && !ids.includes(food.id));
             if (other) {
                 return window.confirm(
                     `「${other.name}」正在排敏观察中。同时引入「${names(newPure).join('、')}」会让过敏反应难以归因，建议等观察期结束。确定仍要记录吗？`);
@@ -267,8 +270,12 @@
             remove.setAttribute('aria-label', `移除${block.food_name}`);
             header.append(remove);
             card.append(header);
+            // 同科已通过的：家长在排敏规划里选了严苛排敏的按纯新对待，其余不用单独排敏
+            const passedNote = food?.strict_screening
+                ? `（${food.family || '同科'}已有通过排敏的食物，已选严苛排敏，按纯新对待）`
+                : `（${food.family || '同科'}已有通过排敏的食物，不用单独排敏，可与其他新食物一起吃）`;
             const currentStatus = !food ? '食物已从辅食库删除，保留历史名称'
-                : `当前状态：${statuses[food.status]}${familyPassed(food) ? `（${food.family || '同科'}已有通过排敏的食物，不用单独排敏，可与其他新食物一起吃）` : ''}`;
+                : `当前状态：${statuses[food.status]}${familyPassed(food) ? passedNote : ''}`;
             card.append(node('p', currentStatus, 'food-intake-hint'));
             if (food?.status === 'screening') {
                 const historical = selectedDate < food.start_date;
@@ -418,8 +425,9 @@
                 const name = node('span', food.name, 'food-intake-picker-food-name');
                 select.append(
                     window.FoodBadge?.attach(name, food) || name,
-                    // 同科已通过的未排敏食物：状态列写「同科已通过」（不用单独排敏，记完照常进入观察）
-                    node('span', duplicate ? '已添加' : familyPassed(food) ? '同科已通过' : statuses[food.status],
+                    // 同科已通过的未排敏食物：状态列写「同科已通过」（不用单独排敏，记完照常进入观察）；选了严苛的注明
+                    node('span', duplicate ? '已添加' : familyPassed(food)
+                        ? (food.strict_screening ? '同科已通过 · 严苛' : '同科已通过') : statuses[food.status],
                         'food-intake-picker-food-status')
                 );
                 select.disabled = duplicate;

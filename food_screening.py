@@ -119,6 +119,24 @@ def family_passed_foods(connection):
             if row['family'] in (high_passed_families if row['high_allergen'] else passed_families)}
 
 
+def half_new_foods(connection):
+    """按并行排敏对待的食物：同科已有通过排敏的（family_passed）里，家长没有选「严苛排敏」的那部分。
+
+    按纯新严苛排还是并行排敏由家长决定，系统不替它拍板：排敏方式按食物记（foods.strict_screening），
+    选了严苛的同科已通过食物在排期链、冲突、每日名额、记录提醒上都按纯新对待，并行的就是原来的半新规则。"""
+    return family_passed_foods(connection) - {
+        row['id'] for row in connection.execute('SELECT id FROM foods WHERE strict_screening = 1')
+    }
+
+
+def parse_strict(data):
+    """请求里的排敏方式：可选的布尔 strict；缺省 None 表示不改这种食物记着的方式。"""
+    strict = data.get('strict')
+    if strict is not None and type(strict) is not bool:
+        raise FoodLibraryError('排敏方式只能是严苛或并行')
+    return strict
+
+
 class FoodScreeningStore(FoodLibraryStore):
     """Reads and writes screening rounds, reactions, plans and the queue."""
 
@@ -217,6 +235,8 @@ class FoodScreeningStore(FoodLibraryStore):
                 food['is_high_allergen'] = bool(food['is_high_allergen'])
                 food['is_constipating'] = bool(food['is_constipating'])
                 food['family_passed'] = food['id'] in family_passed
+                # 家长选的排敏方式（只对同科已通过的食物有意义）：true=严苛排敏，按纯新对待
+                food['strict_screening'] = bool(food['strict_screening'])
                 food['in_queue'] = connection.execute(
                     'SELECT 1 FROM food_queue WHERE food_id = ? LIMIT 1', (food['id'],)
                 ).fetchone() is not None
@@ -449,8 +469,9 @@ class FoodScreeningStore(FoodLibraryStore):
                     })
         return intervals
 
-    def first_eaten_counts(self, connection, family_passed, skip_block_ids=()):
-        """每个起始日第一次吃的新食物种数：{日期: [纯新, 半新]}。数的是排期块 + 进行中的观察，按食物去重
+    def first_eaten_counts(self, connection, half_new, skip_block_ids=()):
+        """每个起始日第一次吃的新食物种数：{日期: [严苛, 并行]}。严苛的是纯新加上选了「严苛排敏」的同科已通过食物
+        （half_new 是按并行对待的食物集合）；数的是排期块 + 进行中的观察，按食物去重
         （同一食物的排期块和观察可能同一天开始）；skip_block_ids 里的排期块不计入。"""
         counts, seen = {}, set()
         for row in connection.execute('''
@@ -465,37 +486,37 @@ class FoodScreeningStore(FoodLibraryStore):
             if key in seen:
                 continue
             seen.add(key)
-            counts.setdefault(row['start_date'], [0, 0])[row['food_id'] in family_passed] += 1
+            counts.setdefault(row['start_date'], [0, 0])[row['food_id'] in half_new] += 1
         return counts
 
     @staticmethod
     def starter_room(counts, day):
-        """这一天还能不能再安排一种新食材第一次吃：同一天第一次吃的新食物最多两种（纯新最多一种，
-        纯新之间的重叠另由冲突把关）。counts 是 first_eaten_counts 的结果，day 是日期或 ISO 字符串。"""
+        """这一天还能不能再安排一种新食材第一次吃：同一天第一次吃的新食物最多两种（严苛的最多一种，
+        严苛之间的重叠另由冲突把关）。counts 是 first_eaten_counts 的结果，day 是日期或 ISO 字符串。"""
         pure, half = counts.get(day.isoformat() if isinstance(day, date) else day, (0, 0))
         return max(0, 2 - pure - half)
 
     def half_full_dates(self, connection):
-        """已经有两种半新食材第一次吃的日期（ISO 字符串集合）。纯新排期挪动时不落到这些天上——
-        同一天第一次吃的新食物最多两种；半新自己的落位由 settle_riders 按名额把关。"""
-        passed = family_passed_foods(connection)
-        return {day for day, (pure, half) in self.first_eaten_counts(connection, passed).items() if half >= 2}
+        """已经有两种按并行排敏的食材第一次吃的日期（ISO 字符串集合）。严苛排期挪动时不落到这些天上——
+        同一天第一次吃的新食物最多两种；并行食材自己的落位由 settle_riders 按名额把关。"""
+        half_new = half_new_foods(connection)
+        return {day for day, (pure, half) in self.first_eaten_counts(connection, half_new).items() if half >= 2}
 
     def conflicts_in(self, connection):
         intervals = self.block_intervals_in(connection)
         names = {row['id']: row['name'] for row in connection.execute('SELECT id, name FROM foods')}
-        # 同科已有通过排敏的食物可与其他新食物同期排敏：它的观察窗与谁重叠都不算冲突
-        family_passed = family_passed_foods(connection)
-        daily = self.first_eaten_counts(connection, family_passed)
+        # 按并行排敏的食物（同科已通过、家长没选严苛）可与其他新食物同期排敏：它的观察窗与谁重叠都不算冲突
+        half_new = half_new_foods(connection)
+        daily = self.first_eaten_counts(connection, half_new)
         conflicts = []
         for i in range(len(intervals)):
             for j in range(i + 1, len(intervals)):
                 first, second = intervals[i], intervals[j]
                 if first['food_id'] == second['food_id']:
                     continue
-                first_half, second_half = first['food_id'] in family_passed, second['food_id'] in family_passed
+                first_half, second_half = first['food_id'] in half_new, second['food_id'] in half_new
                 if first_half and second_half:
-                    # 同一天第一次吃的新食物最多两种：超了的那天，把同天的半新两两报出来（纯新之间的重叠另报）
+                    # 同一天第一次吃的新食物最多两种：超了的那天，把同天按并行排敏的两两报出来（严苛之间的重叠另报）
                     if first['start'] == second['start'] and sum(daily.get(first['start'], (0, 0))) >= 3:
                         conflicts.append({
                             'foods': [names.get(first['food_id']), names.get(second['food_id'])],
@@ -505,7 +526,7 @@ class FoodScreeningStore(FoodLibraryStore):
                         })
                     continue
                 if first_half or second_half:
-                    continue    # 纯新 + 半新可以同期
+                    continue    # 严苛 + 并行可以同期
                 if first['start'] <= second['end'] and second['start'] <= first['end']:
                     conflicts.append({
                         'foods': [names.get(first['food_id']), names.get(second['food_id'])],
@@ -565,10 +586,16 @@ class FoodScreeningStore(FoodLibraryStore):
         today = today_cn().isoformat()
         rounds = self.latest_round_map(connection)
         status_by_food = {food_id: self.food_status(None, item) for food_id, item in rounds.items()}
+        passed = family_passed_foods(connection)
+        half_new = half_new_foods(connection)
         blocks = []
         for row in connection.execute('SELECT * FROM food_plan_blocks ORDER BY start_date, id'):
             block = dict(row)
             block['food_status'] = status_by_food.get(block['food_id'], 'untouched')
+            # 排敏方式：family_passed 是「同科已通过」这个事实；strict 是实际按不按严苛排
+            # （纯新，或家长选了「严苛排敏」的同科已通过食物）。排期页据此标后缀、在「改」里预选
+            block['family_passed'] = block['food_id'] in passed
+            block['strict'] = block['food_id'] not in half_new
             if block['status'] == 'scheduled' and block['food_status'] == 'screening':
                 block['live'] = True
             elif block['status'] == 'scheduled' and block['food_status'] != 'untouched':
@@ -704,19 +731,19 @@ class FoodScreeningStore(FoodLibraryStore):
                     "SELECT start_date, observe_days FROM food_rounds WHERE status = 'active'")]
 
     def riding_blocks(self, connection, blocks, fixed=()):
-        """同科已有通过排敏的食物可与其他新食物同期排敏：它的排期块不占排期链（别的块不必排在它后面），
-        排期挪动时跟着与它观察窗重叠的块走，保持并排。blocks 是参与重排的块（按起始日排序），
-        fixed 是不可移动的区间（进行中的观察）。返回 {块id: (锚点, 起始日相对锚点的偏移天数)}，
+        """按并行排敏的食物（同科已通过、家长没选严苛）可与其他新食物同期排敏：它的排期块不占排期链
+        （别的块不必排在它后面），排期挪动时跟着与它观察窗重叠的块走，保持并排。blocks 是参与重排的块
+        （按起始日排序），fixed 是不可移动的区间（进行中的观察）。返回 {块id: (锚点, 起始日相对锚点的偏移天数)}，
         锚点为 ('block', 块id) 或 ('fixed', 起始日)；周围没有可跟随的块时不在此列，照常当链上普通一环。"""
-        passed = family_passed_foods(connection)
+        half_new = half_new_foods(connection)
         anchors = [(start, end, ('fixed', start.isoformat())) for start, end in fixed]
         anchors += [(date.fromisoformat(block['start_date']),
                      date.fromisoformat(block['start_date']) + timedelta(days=block['days'] - 1),
                      ('block', block['id']))
-                    for block in blocks if block['food_id'] not in passed]
+                    for block in blocks if block['food_id'] not in half_new]
         riding = {}
         for block in blocks:
-            if block['food_id'] not in passed:
+            if block['food_id'] not in half_new:
                 continue
             start = date.fromisoformat(block['start_date'])
             end = start + timedelta(days=block['days'] - 1)
@@ -736,13 +763,13 @@ class FoodScreeningStore(FoodLibraryStore):
         """把跟随的块落到锚点旁边：起始日 = 锚点的新起始日 + 原偏移，途中绕开暂停段。
         earliest/latest 是每块起始日的下/上限（函数，返回 date 或 None）：只能往后挪的把「原起始日」当下限，
         只往前补位的把「原起始日」当上限（超了就原地不动）。starts：各锚点的新起始日，键同 riding 的锚点。
-        跟随的都是半新食材，落位时遵守「同一天第一次吃的新食物最多两种」：这一天名额满了就再往后让一天。
+        跟随的都是按并行排敏的食材，落位时遵守「同一天第一次吃的新食物最多两种」：这一天名额满了就再往后让一天。
         原本就超员的（这一天已经挤了三种）不动，那是家长的选择，由冲突提示去报——
         一键重排（stagger_all）例外，它负责把排期恢复规整，这种也错开。"""
-        passed = family_passed_foods(connection)
-        # 每个起始日已经有几种新食物（纯新 / 半新）第一次吃：数所有不参与本次落位的新食物——不参与的就是没动的，
+        half_new = half_new_foods(connection)
+        # 每个起始日已经有几种新食物（严苛 / 并行）第一次吃：数所有不参与本次落位的新食物——不参与的就是没动的，
         # 链上占位的、刚插入的都已在库里）
-        daily = self.first_eaten_counts(connection, passed, skip_block_ids=set(riding))
+        daily = self.first_eaten_counts(connection, half_new, skip_block_ids=set(riding))
 
         def full(day):
             # 这一天第一次吃的新食物已经两种，不能再多
@@ -908,6 +935,15 @@ class FoodScreeningStore(FoodLibraryStore):
             block = dict(row)
             today = today_cn()
             updates = {}
+            strict = parse_strict(data)
+            strict_changed = False
+            if strict is not None:
+                # 排敏方式由家长选（同科已通过的食物选了严苛就按纯新对待），按食物记；纯新本来就严苛，不用选
+                if block['food_id'] not in family_passed_foods(connection):
+                    raise FoodLibraryError('纯新食材本来就按严苛排敏，不用选排敏方式')
+                current = connection.execute(
+                    'SELECT strict_screening FROM foods WHERE id = ?', (block['food_id'],)).fetchone()[0]
+                strict_changed = bool(current) != strict
             if 'start_date' in data:
                 start = parse_date(data['start_date'], '开始日期', allow_future=True)
                 if block['status'] != 'scheduled':
@@ -964,14 +1000,18 @@ class FoodScreeningStore(FoodLibraryStore):
                 ).fetchone() is not None:
                     raise FoodLibraryError(f'「{new_food["name"]}」已有排期', 409)
                 updates['food_id'] = new_food_id
-            if not updates:
+            if not updates and not strict_changed:
                 raise FoodLibraryError('没有需要修改的内容')
-            updates['updated_at'] = datetime.now(CN_TZ).isoformat()
-            assignments = ', '.join(f'{key} = ?' for key in updates)
-            connection.execute(
-                f'UPDATE food_plan_blocks SET {assignments} WHERE id = ?',
-                (*updates.values(), identifier),
-            )
+            if strict_changed:
+                connection.execute('UPDATE foods SET strict_screening = ? WHERE id = ?',
+                                   (1 if strict else 0, block['food_id']))
+            if updates:
+                updates['updated_at'] = datetime.now(CN_TZ).isoformat()
+                assignments = ', '.join(f'{key} = ?' for key in updates)
+                connection.execute(
+                    f'UPDATE food_plan_blocks SET {assignments} WHERE id = ?',
+                    (*updates.values(), identifier),
+                )
             if 'food_id' in updates and updates['food_id'] != block['food_id']:
                 # 新食物已排期则移出队列；旧食物无轮次也不再排队时回到队列末尾等待重排
                 connection.execute('DELETE FROM food_queue WHERE food_id = ?', (updates['food_id'],))
@@ -1105,7 +1145,7 @@ class FoodScreeningStore(FoodLibraryStore):
             start, end = clear(start)
             moved = start != original
             if moved:
-                # 这天已经有两种半新食材第一次吃的，纯新不去挤（同一天最多两种）
+                # 这天已经有两种按并行排敏的食材第一次吃的，严苛的不去挤（同一天最多两种）
                 while start.isoformat() in half_full:
                     start, end = clear(start + timedelta(days=1))
             if moved:
@@ -1149,10 +1189,13 @@ class FoodScreeningStore(FoodLibraryStore):
                         )
 
     def insert_block(self, data):
-        """在指定日期插入一个新食物的排敏；不覆盖暂停段（自动避让），与现有排期重叠时按策略处理。"""
+        """在指定日期插入一个新食物的排敏；不覆盖暂停段（自动避让），与现有排期重叠时按策略处理。
+        strict：排敏方式，由家长选——同科已通过的食物选「严苛排敏」就按纯新对待（记到食物上，以后都按这个来）；
+        并行的一律与同期的新食物一起排，不挤占现有排敏。"""
         food_id = data.get('food_id')
         if type(food_id) is not int:
             raise FoodLibraryError('请选择有效食物')
+        strict = parse_strict(data)
         days = data.get('days')
         if type(days) is not int or not 1 <= days <= 14:
             raise FoodLibraryError('观察天数只能是 1 到 14 天')
@@ -1178,6 +1221,12 @@ class FoodScreeningStore(FoodLibraryStore):
                 "SELECT 1 FROM food_plan_blocks WHERE food_id = ? AND status = 'scheduled'", (food_id,)
             ).fetchone():
                 raise FoodLibraryError('该食物已有排期，请在排期一览用「改」调整', 409)
+            family_passed = food_id in family_passed_foods(connection)
+            if strict is not None and family_passed:
+                # 排敏方式按食物记：这次选了，以后重排、再排、记录提醒都沿用（纯新本来就严苛，不用记）
+                connection.execute('UPDATE foods SET strict_screening = ? WHERE id = ?', (1 if strict else 0, food_id))
+            chosen = connection.execute('SELECT strict_screening FROM foods WHERE id = ?', (food_id,)).fetchone()[0]
+            strict_now = not family_passed or bool(chosen)
             # 永不覆盖暂停段：撞上就顺到暂停结束后再试
             pauses = [
                 (date.fromisoformat(row['start_date']), date.fromisoformat(row['end_date']))
@@ -1193,16 +1242,23 @@ class FoodScreeningStore(FoodLibraryStore):
                     day = hit + timedelta(days=1)
 
             start = clear_of_pauses(start)
+            if not strict_now:
+                # 并行排敏：与谁同期都不算冲突，不让现有排敏顺延。没明确要求「保持」时仍避开名额已满的那天
+                # （被暂停段顺延过去的日子也要看），明确要求保持就照放、由冲突提示去报
+                if strategy != 'overlap':
+                    daily = self.first_eaten_counts(connection, half_new_foods(connection))
+                    while self.starter_room(daily, start.isoformat()) == 0:
+                        start = clear_of_pauses(start + timedelta(days=1))
+                strategy = 'overlap'
             if strategy != 'overlap':
-                # 首次吃的搭配：同一天第一次吃的新食物最多两种（纯新最多一种）。没明确要「保持」的新排期
-                # 不落到名额已满的那天，往后找合适的一天。半新看的是「纯新占掉名额后还剩不剩」；
-                # 纯新只看这天有没有两种半新——这天原有的纯新不算，它会被下面的「顺延」挪走（或各留各的、报重叠冲突）
-                passed = family_passed_foods(connection)
-                daily = self.first_eaten_counts(connection, passed)
+                # 首次吃的搭配：同一天第一次吃的新食物最多两种（严苛的最多一种）。没明确要「保持」的新排期
+                # 不落到名额已满的那天，往后找合适的一天：只看这天有没有两种按并行排的——这天原有的严苛排期
+                # 不算，它会被下面的「顺延」挪走（或各留各的、报重叠冲突）
+                daily = self.first_eaten_counts(connection, half_new_foods(connection))
 
                 def no_room(day):
                     pure, half = daily.get(day.isoformat(), (0, 0))
-                    return half >= 2 or (food_id in passed and pure >= 1)
+                    return half >= 2
 
                 while no_room(start):
                     start = clear_of_pauses(start + timedelta(days=1))
@@ -1239,26 +1295,26 @@ class FoodScreeningStore(FoodLibraryStore):
         now = datetime.now(CN_TZ).isoformat()
         moved_region = False
         cursor = None
-        # 同科已通过的食物不占链，也不为新插入的排敏让位（同期不算冲突）：跟着同期的块走，只能往后挪
+        # 按并行排敏的食物不占链，也不为新插入的排敏让位（同期不算冲突）：跟着同期的块走，只能往后挪
         movable = [block for block in blocks
                    if block['id'] != exclude_id and block['food_id'] not in active_foods]
         inserted = next((block for block in blocks if block['id'] == exclude_id), None)
-        passed = family_passed_foods(connection)
+        half_new = half_new_foods(connection)
         fixed = self.active_round_intervals(connection)
         # 锚点只认原有的排期：并排的块跟着原来的搭档一起顺延，而不是留在新插入的块旁边
         riding = self.riding_blocks(connection, movable, fixed)
         starts = {('fixed', start.isoformat()): start for start, _ in fixed}
-        # 已有两种半新第一次吃的日期：纯新排期让位时不落到这些天上
+        # 已有两种按并行排敏的食材第一次吃的日期：严苛的排期让位时不落到这些天上
         half_full = self.half_full_dates(connection)
         if inserted is not None:
-            # 新插入的那块（不论纯新还是半新）原地不动，可以当锚点
+            # 新插入的那块（不论严苛还是并行）原地不动，可以当锚点
             starts[('block', exclude_id)] = obstacle_start
             for block in movable:
-                # 原来就没有搭档、只和新插入的这块同期的半新排期：留在它旁边就行，不往后挤
+                # 原来就没有搭档、只和新插入的这块同期的并行排期：留在它旁边就行，不往后挤
                 start = date.fromisoformat(block['start_date'])
                 only_new = (start <= obstacle_end
                             and start + timedelta(days=block['days'] - 1) >= obstacle_start)
-                if block['id'] not in riding and block['food_id'] in passed and only_new:
+                if block['id'] not in riding and block['food_id'] in half_new and only_new:
                     riding[block['id']] = (('block', exclude_id), (start - obstacle_start).days)
         for block in blocks:
             if block['id'] == exclude_id:
@@ -1298,7 +1354,7 @@ class FoodScreeningStore(FoodLibraryStore):
             if limit is not None:
                 start, end = clear(limit + timedelta(days=1))
             if start != original:
-                # 这天已经有两种半新食材第一次吃的，纯新不去挤（同一天最多两种）
+                # 这天已经有两种按并行排敏的食材第一次吃的，严苛的不去挤（同一天最多两种）
                 while start.isoformat() in half_full:
                     start, end = clear(start + timedelta(days=1))
             if start != original:
@@ -1415,7 +1471,7 @@ class FoodScreeningStore(FoodLibraryStore):
 
             start, end = clear(cursor + timedelta(days=1))
             if start < original:
-                # 这天已经有两种半新食材第一次吃的，纯新不去挤（同一天最多两种）：再往后找一天
+                # 这天已经有两种按并行排敏的食材第一次吃的，严苛的不去挤（同一天最多两种）：再往后找一天
                 while start.isoformat() in half_full:
                     start, end = clear(start + timedelta(days=1))
             if start >= original:

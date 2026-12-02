@@ -381,8 +381,9 @@
                 // 💩 紧跟食物名，状态后缀排在它后面
                 const option = chip(food.name, () => openFoodDialogForFood(food));
                 window.FoodBadge?.attach(option, food);
-                // 同科已通过的未排敏食物不用单独排敏（记完照常进入观察），状态后缀点明这一点
-                const label = food.status === 'untouched' && food.family_passed ? '同科已通过' : STATUS_LABELS[food.status];
+                // 同科已通过的未排敏食物不用单独排敏（记完照常进入观察），状态后缀点明这一点；选了严苛排敏的注明
+                const label = food.status === 'untouched' && food.family_passed
+                    ? '同科已通过' + (food.strict_screening ? '（严苛）' : '') : STATUS_LABELS[food.status];
                 option.append(` · ${label}${eaten ? ' · 今天已吃' : ''}`);
                 group.append(option);
             });
@@ -402,7 +403,8 @@
         };
         item.text = food.status === 'screening'
             ? `第${food.position}/${food.observe_days}天`
-            : STATUS_LABELS[food.status] + (food.status === 'untouched' && food.family_passed ? '（同科已通过）' : '');
+            : STATUS_LABELS[food.status] + (food.status === 'untouched' && food.family_passed
+                ? (food.strict_screening ? '（同科已通过，严苛排敏）' : '（同科已通过）') : '');
         openFoodDialog(item);
     }
 

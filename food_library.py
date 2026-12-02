@@ -337,7 +337,7 @@ class FoodLibraryStore:
                 )''')
                 connection.execute('PRAGMA user_version = 3')
                 version = 3
-            elif version not in (3, 4, 5, 6, 7, 8, 9, 10):
+            elif version not in (3, 4, 5, 6, 7, 8, 9, 10, 11):
                 raise FoodLibraryError('辅食库版本不兼容，请检查服务版本', 503)
             if version == 3:
                 connection.execute('ALTER TABLE foods ADD COLUMN family TEXT')
@@ -346,7 +346,7 @@ class FoodLibraryStore:
                         'UPDATE foods SET family = ? WHERE name = ? AND family IS NULL', (family, food))
                 connection.execute('PRAGMA user_version = 4')
                 version = 4
-            elif version not in (3, 4, 5, 6, 7, 8, 9, 10):
+            elif version not in (3, 4, 5, 6, 7, 8, 9, 10, 11):
                 raise FoodLibraryError('辅食库版本不兼容，请检查服务版本', 503)
             if version == 4:
                 # 餐次规划：排敏块默认午餐，常规计划默认两餐都吃；当日覆盖支持临时调整
@@ -360,7 +360,7 @@ class FoodLibraryStore:
                 )''')
                 connection.execute('PRAGMA user_version = 5')
                 version = 5
-            elif version not in (4, 5, 6, 7, 8, 9, 10):
+            elif version not in (4, 5, 6, 7, 8, 9, 10, 11):
                 raise FoodLibraryError('辅食库版本不兼容，请检查服务版本', 503)
             if version == 5:
                 # 备餐批次：按份记录摄入（份×每份含量折算克数）与库存扣减
@@ -378,7 +378,7 @@ class FoodLibraryStore:
                 connection.execute('ALTER TABLE food_entries ADD COLUMN deduction TEXT')
                 connection.execute('PRAGMA user_version = 6')
                 version = 6
-            elif version not in (5, 6, 7, 8, 9, 10):
+            elif version not in (5, 6, 7, 8, 9, 10, 11):
                 raise FoodLibraryError('辅食库版本不兼容，请检查服务版本', 503)
             if version == 6:
                 # 规划份数：计划/当日覆盖带"每餐份数"，用于记录预填与库存预测
@@ -386,14 +386,14 @@ class FoodLibraryStore:
                 connection.execute('ALTER TABLE food_menu_overrides ADD COLUMN portions REAL')
                 connection.execute('PRAGMA user_version = 7')
                 version = 7
-            elif version not in (6, 7, 8, 9, 10):
+            elif version not in (6, 7, 8, 9, 10, 11):
                 raise FoodLibraryError('辅食库版本不兼容，请检查服务版本', 503)
             if version == 7:
                 # 精确进食时间：晚记的可改回实际吃的时间（HH:MM）
                 connection.execute('ALTER TABLE food_entries ADD COLUMN eaten_time TEXT')
                 connection.execute('PRAGMA user_version = 8')
                 version = 8
-            elif version not in (8, 9, 10):
+            elif version not in (8, 9, 10, 11):
                 raise FoodLibraryError('辅食库版本不兼容，请检查服务版本', 503)
             if version == 8:
                 # 记录去餐次化：事实=日期+时间，"一笔"=同日同进食时间的条目组；
@@ -452,7 +452,13 @@ class FoodLibraryStore:
                     'UPDATE foods SET is_constipating = 1 WHERE name = ?', [(name,) for name in CONSTIPATING_PRESETS])
                 connection.execute('PRAGMA user_version = 10')
                 version = 10
-            elif version != 10:
+            if version == 10:
+                # 排敏方式：同科已通过的食物由家长选「严苛排敏」(1，按纯新对待) 还是并行 (0，默认，
+                # 与此前行为一致)。按食物记，跟着食物走：重排、替换排敏食物、下次再排、记录提醒都沿用
+                connection.execute('ALTER TABLE foods ADD COLUMN strict_screening INTEGER NOT NULL DEFAULT 0')
+                connection.execute('PRAGMA user_version = 11')
+                version = 11
+            elif version != 11:
                 raise FoodLibraryError('辅食库版本不兼容，请检查服务版本', 503)
             yield connection
             connection.commit()
@@ -472,6 +478,7 @@ class FoodLibraryStore:
             foods = [dict(row) for row in connection.execute('SELECT * FROM foods ORDER BY id')]
             for food in foods:
                 food['is_constipating'] = bool(food['is_constipating'])
+                food['strict_screening'] = bool(food['strict_screening'])
             # 常见易便秘食材名：辅食库新增食物时据此预选勾选框（与 save_food 的默认值同一份）
             return {'categories': categories, 'foods': foods, 'constipating_presets': list(CONSTIPATING_PRESETS)}
 

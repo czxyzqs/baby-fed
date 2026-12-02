@@ -90,6 +90,8 @@ class FoodEntryStore(FoodLibraryStore):
             food['last_eaten'] = last_eaten.get(food['id'])
             food['is_constipating'] = bool(food['is_constipating'])
             food['family_passed'] = food['id'] in family_passed
+            # 家长选的排敏方式：同科已通过的食物选了严苛就按纯新对待，记录时的搭配提醒据此区分
+            food['strict_screening'] = bool(food['strict_screening'])
             latest = connection.execute(
                 'SELECT * FROM food_rounds WHERE food_id = ? ORDER BY id DESC LIMIT 1', (food['id'],)
             ).fetchone()
