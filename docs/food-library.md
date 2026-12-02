@@ -33,6 +33,8 @@ SQLite 版本 10：`baby-food.db` 从 9 升级时给 `foods` 加 `is_constipatin
 
 SQLite 版本 11（2026-12-02）：从 10 升级时给 `foods` 加排敏方式 `strict_screening INTEGER NOT NULL DEFAULT 0`（1=严苛排敏，0=并行），只加这一列、不回填，现有食物都是 0（并行），线上排期不受影响。同科已通过的食物由家长选按纯新严苛排还是并行排敏，规则见 `docs/screening-planning.md`「排敏方式由家长选」；接口在看板（`/api/screening/board`）和记录上下文（`/api/entries`）的食物上带布尔 `strict_screening`，由 `/api/screening/blocks/insert` 和 `/api/screening/blocks/:id` 的 `strict` 写入，辅食库的增删改不碰它。旧版服务不认识版本 11，回滚不能只切旧镜像。
 
+2026-12-02 上线（版本 11，`ab699c6`）：隔离数据目录里 v10 线上库副本升级只加 `strict_screening` 一列、既有列与行数、行内容不变、完整性检查通过，空库直达 v11，4 个进程并发首次连接正常；重建 `baby-app` 后线上库为版本 11，131 种食物数量不变，新列全部为 0（并行），`/api/food-library` 的 `strict_screening` 为布尔。验证与备份、旧镜像见 `docs/screening-planning.md` 当日上线记录。
+
 ## 接口
 
 | 方法 | 地址 | 内容 |
