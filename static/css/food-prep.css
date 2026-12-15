@@ -66,6 +66,51 @@ body.elder .fp-field > .fp-stepper { flex-shrink: 0; }
 body.elder .fp-picker-group { font-size: 18px; }
 body.elder .fp-picker-chips .fma-chip { font-size: 20px; padding: 13px 20px; }
 body.elder .fp-picker-foot .fma-btn { padding: 16px; font-size: 20px; }
+/* 标题栏的「管理」：进常用食物分组的管理弹窗；和 ✕ 一起靠右 */
+.fp-picker-tools { display: flex; align-items: center; gap: 6px; }
+.fp-picker-manage {
+    background: none; border: 1px solid var(--border, rgba(255, 255, 255, 0.16)); cursor: pointer;
+    color: var(--accent-tertiary, #4cc9f0); font-family: inherit; font-size: 14px;
+    border-radius: 10px; padding: 6px 12px;
+}
+/* 树形分组：组标题是节点按钮，箭头跟着 aria-expanded 变，点一下收起/展开下面这组 chips */
+.fp-tree-toggle {
+    display: block; width: 100%; text-align: left; cursor: pointer; font-family: inherit;
+    background: none; border: none; border-radius: 8px; padding: 4px 6px 4px 0;
+}
+.fp-tree-toggle::before { content: '▸'; display: inline-block; width: 1.2em; }
+.fp-tree-toggle[aria-expanded="true"]::before { content: '▾'; }
+.fp-tree-children[hidden] { display: none; }   /* .fma-chips 是 flex，hidden 属性自己压不住 */
+body.elder .fp-picker-manage { font-size: 18px; min-height: 44px; padding: 8px 14px; }
+body.elder .fp-tree-toggle { display: flex; align-items: center; min-height: 44px; }
+
+/* 常用食物分组的管理弹窗：叠在记录弹窗（1000）之上、挑食物的抽屉（1100）之下；整张弹窗滚动 */
+.fp-groups-overlay { z-index: 1050; }
+.fp-groups-sheet:focus { outline: none; }
+.fp-groups-body { display: flex; flex-direction: column; gap: 8px; }
+.fp-groups-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.fp-groups-head .fp-picker-group { flex: 1; margin: 10px 0 0; }
+.fp-groups-del {
+    background: none; border: none; cursor: pointer; font-family: inherit; font-size: 13px;
+    color: #ff8a70; padding: 6px 8px; border-radius: 8px;
+}
+.fp-groups-mover {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+    margin: 6px 0 2px; padding: 10px; border-radius: 12px;
+    background: rgba(76, 201, 240, 0.1); border: 1px solid rgba(76, 201, 240, 0.35);
+}
+.fp-groups-mover-text { flex-basis: 100%; font-size: 14px; }
+.fp-groups-mover .fma-btn { padding: 8px 12px; font-size: 14px; }
+.fp-groups-new {
+    display: flex; align-items: center; gap: 8px;
+    border-top: 1px solid var(--border, rgba(255, 255, 255, 0.08)); padding-top: 10px;
+}
+.fp-groups-new .fma-search { flex: 1; min-width: 0; width: auto; margin: 0; }
+.fp-groups-new .fma-btn { flex: none; padding: 10px 12px; font-size: 14px; }
+body.elder .fp-groups-del { font-size: 16px; min-height: 44px; padding: 8px 10px; }
+body.elder .fp-groups-mover-text { font-size: 17px; }
+body.elder .fp-groups-mover .fma-btn,
+body.elder .fp-groups-new .fma-btn { padding: 12px 14px; font-size: 18px; }
 .fp-add-batch { width: 100%; justify-content: center; margin-top: 10px; padding: 12px; font-size: 15px; }
 .fp-food-search { display: flex; flex-direction: column; gap: 6px; }
 .fp-food-search .fma-search { width: 100%; }

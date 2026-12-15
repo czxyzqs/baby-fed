@@ -6,7 +6,7 @@ import sqlite3
 
 from flask import Blueprint, current_app, jsonify, request
 
-from food_library import FoodLibraryError, FoodLibraryStore
+from food_library import DEFAULT_PICKER_GROUPS, FoodLibraryError, FoodLibraryStore
 from food_screening import family_passed_foods
 
 
@@ -24,6 +24,12 @@ MACRO_GROUPS = {
     '主食': ('谷薯类',),
 }
 MACRO_EMOJI = {'荤': '🥩', '菜': '🥬', '主食': '🍚'}
+# 「＋加一个」抽屉按品类归组的建议，与摄入汇总共用上面这份品类映射
+PICKER_KIND_BY_CATEGORY = {
+    category: kind
+    for kind, macro in (('meat', '荤'), ('vegetable', '菜'), ('staple', '主食'))
+    for category in MACRO_GROUPS[macro]
+}
 SPOON_EQUIV = {'一勺尖': 0.5, '一勺': 1, '两勺': 2, '三勺': 3, '半碗': 2.5, '一碗': 5}
 CN_TZ = timezone(timedelta(hours=8))
 
@@ -86,8 +92,11 @@ class FoodEntryStore(FoodLibraryStore):
             'SELECT food_id, MAX(date || \'T\' || eaten_time) AS last_time FROM food_entries GROUP BY food_id'
         )}
         family_passed = family_passed_foods(connection)
+        category_name = {category['id']: category['name'] for category in categories}
         for food in foods:
             food['last_eaten'] = last_eaten.get(food['id'])
+            # 「＋加一个」抽屉按品类归组的建议（主食/素菜/荤菜；水果等品类没有）
+            food['picker_kind'] = PICKER_KIND_BY_CATEGORY.get(category_name.get(food['category_id']))
             food['is_constipating'] = bool(food['is_constipating'])
             food['family_passed'] = food['id'] in family_passed
             # 家长选的排敏方式：同科已通过的食物选了严苛就按纯新对待，记录时的搭配提醒据此区分
@@ -120,7 +129,10 @@ class FoodEntryStore(FoodLibraryStore):
         row = connection.execute(
             'SELECT revision FROM food_day_versions WHERE date = ?', (selected_date,)).fetchone()
         return {'date': selected_date, 'categories': categories, 'foods': foods, 'entries': entries,
-                'occasions': occasions, 'day_revision': row['revision'] if row else 0}
+                'occasions': occasions, 'day_revision': row['revision'] if row else 0,
+                # 「＋加一个」抽屉的常用食物分组：已保存的（没配置为 []）与三个空的默认分组
+                'picker_groups': self.get_picker_groups(connection),
+                'picker_group_defaults': [dict(group, food_ids=[]) for group in DEFAULT_PICKER_GROUPS]}
 
     def latest_entry_time(self):
         """最近一次辅食的进食时刻：按事实（日期+进食时间），补记晚保存不再把"距上一顿"算小。"""

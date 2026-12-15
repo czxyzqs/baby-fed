@@ -95,7 +95,9 @@
     // 固定高度骨架：标题/搜索固定、列表内部滚动、「选完了」固定在底；默认只列"最近吃过"，输入即联想（平铺）。
     // 多选：点 chip 只翻转选中、抽屉不关，点「选完了」一次性带回；✕/点遮罩/Esc = 放弃本次选择。
     // 打开时不聚焦搜索框（多半直接挑最近吃过的，别唤键盘），焦点落在抽屉本身
-    function openFoodPicker(candidates, categories, onPick) {
+    // options：title 换标题；groups 给了且解析得出食物时，空搜索按树形分组显示（组标题可折叠），否则照旧「最近吃过」；
+    // onManage 给了时标题栏多一个「管理」按钮；onClose 在抽屉关掉时回调（管理弹窗靠它知道自己头顶的抽屉关了）
+    function openFoodPicker(candidates, categories, onPick, options = {}) {
         const pickerOverlay = node('div', '', 'fma-overlay fp-picker-overlay');
         pickerOverlay.addEventListener('click', event => {
             if (event.target === pickerOverlay) dismiss();
@@ -105,12 +107,20 @@
         sheet.setAttribute('aria-modal', 'true');
         sheet.tabIndex = -1;
         const head = node('div', '', 'fma-head');
-        head.append(node('h2', '加一个食物', 'fma-title'));
+        head.append(node('h2', options.title || '加一个食物', 'fma-title'));
+        const tools = node('div', '', 'fp-picker-tools');
+        if (options.onManage) {
+            const manage = node('button', '管理', 'fp-picker-manage');
+            manage.type = 'button';
+            manage.addEventListener('click', () => { dismiss(); options.onManage(); });
+            tools.append(manage);
+        }
         const close = node('button', '✕', 'fma-close');
         close.type = 'button';
         close.setAttribute('aria-label', '关闭选择器');
         close.addEventListener('click', dismiss);
-        head.append(close);
+        tools.append(close);
+        head.append(tools);
         sheet.append(head);
 
         const search = node('input', '', 'fma-search');
@@ -144,6 +154,13 @@
             .sort((a, b) => b.last_eaten.localeCompare(a.last_eaten))
             .slice(0, 12);
         const selected = new Set();   // 已选食物，保持点选顺序
+        // 树形分组：配置里的食物解析到本次候选上（过敏、已在这笔里的不在候选里，自然不显示），全空的组不画
+        const candidateById = new Map(candidates.map(food => [food.id, food]));
+        const groupTree = (options.groups || []).map(group => ({
+            name: group.name,
+            foods: (group.food_ids || []).map(id => candidateById.get(id)).filter(Boolean)
+        })).filter(group => group.foods.length);
+        const collapsed = new Set();   // 收起的组名：每次打开抽屉都从全部展开开始
 
         function toggle(food) {
             if (selected.has(food)) selected.delete(food);
@@ -193,6 +210,27 @@
             return group;
         }
 
+        // 树节点：组标题是按钮，点一下收起/展开下面这组 chips；aria-expanded 跟着变，箭头由 CSS 画
+        function treeGroupEl(group) {
+            const toggle = node('button', group.name, 'fp-picker-group fp-tree-toggle');
+            toggle.type = 'button';
+            const children = chipsEl(group.foods);
+            children.classList.add('fp-tree-children');
+            const apply = () => {
+                const open = !collapsed.has(group.name);
+                toggle.setAttribute('aria-expanded', String(open));
+                children.hidden = !open;
+            };
+            toggle.addEventListener('click', () => {
+                if (collapsed.has(group.name)) collapsed.delete(group.name);
+                else collapsed.add(group.name);
+                apply();
+                releaseSearch();
+            });
+            apply();
+            return [toggle, children];
+        }
+
         function matchedFoods() {
             const query = (search.value || '').trim().toLocaleLowerCase();
             if (!query) return [];
@@ -202,7 +240,9 @@
         function render() {
             list.replaceChildren();
             const query = (search.value || '').trim().toLocaleLowerCase();
-            const shown = query ? matchedFoods() : recent;
+            // 空搜索：配置了分组就显示树，否则「最近吃过」；树上的食物都算"看得到"，不会重复钉进「已选」
+            const tree = !query && groupTree.length;
+            const shown = query ? matchedFoods() : (tree ? groupTree.flatMap(group => group.foods) : recent);
             // 当前列表里看不到的已选食物（搜出来选的、清掉搜索后又不在最近吃过里）钉在顶部，保证随时能取消
             const hiddenPicked = [...selected].filter(food => !shown.includes(food));
             if (hiddenPicked.length) {
@@ -214,6 +254,10 @@
                     'fma-hint'));
                 return;
             }
+            if (tree) {
+                groupTree.forEach(group => list.append(...treeGroupEl(group)));
+                return;
+            }
             if (!query) list.append(node('h3', '最近吃过', 'fp-picker-group'));
             // 搜索结果平时紧跟搜索框、不用标题；上面钉了「已选」时得隔开，不然看着像同一组
             else if (hiddenPicked.length) list.append(node('h3', '搜索结果', 'fp-picker-group'));
@@ -223,6 +267,7 @@
         function dismiss() {
             document.removeEventListener('keydown', escHandler);
             pickerOverlay.remove();
+            options.onClose?.();
         }
 
         function escHandler(event) {
@@ -247,6 +292,264 @@
         document.addEventListener('keydown', escHandler);
         render();
         // 焦点给抽屉本身：Esc 能关、读屏焦点落进弹层，又不唤起键盘
+        sheet.focus({ preventScroll: true });
+    }
+
+    // ---------- 常用食物分组的管理弹窗（「加一个食物」标题栏的「管理」） ----------
+    // 叠在记录弹窗上（独立 overlay，不动 body 的滚动锁），挑食物复用 openFoodPicker（不带分组，免得绕回配置）。
+    // 加进来的食物按品类建议归到对应 kind 的分组（主食/素菜/荤菜），没有落点的先记到「未分组」；
+    // 点任何食物按钮都在它下面展开「放进哪一组」：组内、未分组同一套操作，组间挪动也是点一下
+
+    const UNGROUPED = '未分组';
+    const GROUP_LIMIT = 12;        // 与后端 PICKER_GROUP_LIMIT 一致
+
+    function openGroupManager(context, { onSaved } = {}) {
+        const categories = context.categories || [];
+        const categoryById = new Map(categories.map(category => [category.id, category]));
+        const foodById = new Map((context.foods || []).map(food => [food.id, food]));
+        const saved = context.picker_groups || [];
+        // 起点：已保存的分组；没配置过就是三个空的默认分组
+        const groups = saved.map(group => ({ name: group.name, kind: group.kind ?? null, food_ids: [...group.food_ids] }));
+        if (!groups.length) (context.picker_group_defaults || []).forEach(group => groups.push({ ...group }));
+        const ungrouped = [];   // 加进来了但还没归组的食物
+        let dirty = false;      // 有没保存的改动：关弹窗前先确认
+        let moverId = null;     // 正在选「放进哪一组」的食物
+        let adding = false;     // 头顶的挑食物抽屉开着：这时 Esc 归抽屉，本弹窗不跟着关
+
+        // target：分组对象 / UNGROUPED / null（= 移除）。先从所有地方摘掉再放，一种食物只会出现在一处
+        function place(id, target) {
+            groups.forEach(group => { group.food_ids = group.food_ids.filter(value => value !== id); });
+            const index = ungrouped.indexOf(id);
+            if (index >= 0) ungrouped.splice(index, 1);
+            if (target === UNGROUPED) ungrouped.push(id);
+            else if (target) target.food_ids.push(id);
+        }
+
+        const overlay = node('div', '', 'fma-overlay fp-groups-overlay');
+        overlay.addEventListener('click', event => {
+            if (event.target === overlay) dismiss();
+        });
+        const sheet = node('div', '', 'fma-dialog fp-groups-sheet');
+        sheet.setAttribute('role', 'dialog');
+        sheet.setAttribute('aria-modal', 'true');
+        sheet.tabIndex = -1;
+        const head = node('div', '', 'fma-head');
+        head.append(node('h2', '管理「加一个」里的食物', 'fma-title'));
+        const close = node('button', '✕', 'fma-close');
+        close.type = 'button';
+        close.setAttribute('aria-label', '关闭');
+        close.addEventListener('click', dismiss);
+        head.append(close);
+        sheet.append(head);
+        const body = node('div', '', 'fp-groups-body');
+        sheet.append(body);
+
+        function closeSheet() {
+            document.removeEventListener('keydown', escHandler);
+            overlay.remove();
+        }
+        function dismiss() {
+            if (adding) return;
+            if (dirty && !window.confirm('分组的改动还没保存，确定关闭吗？')) return;
+            closeSheet();
+        }
+        function escHandler(event) {
+            if (event.key !== 'Escape') return;
+            event.preventDefault();
+            dismiss();
+        }
+
+        // 改了东西就整张重画，滚动位置留着；被点的元素随重画没了，焦点收回弹窗（键盘也随之收起）
+        function rerender() {
+            const top = sheet.scrollTop;
+            render();
+            sheet.scrollTop = top;
+            // 「放进哪一组」多半展开在屏幕下方（点了靠下的食物）：把它滚进视野，别让家长找
+            if (moverId !== null) body.querySelector('.fp-groups-mover')?.scrollIntoView({ block: 'nearest' });
+            sheet.focus({ preventScroll: true });
+        }
+
+        function render() {
+            body.replaceChildren();
+            body.append(node('p',
+                '这里配好后，「加一个食物」一打开就按分组显示；所有分组都是空的时，显示「最近吃过」。',
+                'fma-hint'));
+            const add = node('button', '＋ 添加食物', 'fma-btn');
+            add.type = 'button';
+            add.addEventListener('click', openAddDrawer);
+            body.append(add);
+
+            groups.forEach((group, index) => body.append(sectionEl(group.name, group.food_ids, () => {
+                // 删除分组：里面的食物回到未分组，等家长再安排（点保存才生效）
+                ungrouped.push(...group.food_ids);
+                groups.splice(index, 1);
+                moverId = null;
+                dirty = true;
+                rerender();
+            })));
+            if (ungrouped.length) body.append(sectionEl(UNGROUPED, ungrouped, null));
+            body.append(newGroupEl());
+
+            const save = node('button', '保存', 'fma-btn primary');
+            save.type = 'button';
+            save.addEventListener('click', async () => {
+                // 未分组的食物不属于任何分组，保存后不会显示：先提醒一声，别让家长以为加上了
+                if (ungrouped.length) {
+                    const names = ungrouped.map(id => foodById.get(id)?.name).filter(Boolean).join('、');
+                    if (!window.confirm(`还有 ${ungrouped.length} 样食物没放进分组，保存后不会显示：${names}。确定保存吗？`)) return;
+                }
+                try {
+                    const result = await api('screening/settings', 'PUT', { picker_groups: groups });
+                    // 记录弹窗手里的上下文同步成保存后的样子，重开抽屉画的就是新树
+                    context.picker_groups = result.picker_groups;
+                    toast('常用食物分组已保存');
+                    dirty = false;
+                    closeSheet();
+                    onSaved?.();
+                } catch (error) {
+                    toast(`保存失败：${error.message}`);
+                }
+            });
+            const clear = node('button', '清空（恢复成「最近吃过」）', 'fma-btn danger');
+            clear.type = 'button';
+            clear.addEventListener('click', () => {
+                if (!ungrouped.length && !groups.some(group => group.food_ids.length)) return;
+                const message = '清空后会恢复成主食、素菜、荤菜三个空分组，自己加的分组也会去掉；要点「保存」才生效。确定吗？';
+                if (!window.confirm(message)) return;
+                groups.splice(0, groups.length);
+                (context.picker_group_defaults || []).forEach(group => groups.push({ ...group }));
+                ungrouped.length = 0;
+                moverId = null;
+                dirty = true;
+                rerender();
+            });
+            body.append(save, clear);
+        }
+
+        // 一组：标题（可删除）+ 食物 chips；正在选去处的食物，它的「放进哪一组」就展开在这组 chips 下面
+        function sectionEl(title, ids, onDelete) {
+            const section = node('div', '', 'fp-groups-section');
+            const headRow = node('div', '', 'fp-groups-head');
+            headRow.append(node('h3', title, 'fp-picker-group'));
+            if (onDelete) {
+                const del = node('button', '删除分组', 'fp-groups-del');
+                del.type = 'button';
+                del.addEventListener('click', onDelete);
+                headRow.append(del);
+            }
+            section.append(headRow);
+            const chips = node('div', '', 'fma-chips fp-picker-chips');
+            ids.forEach(id => {
+                const food = foodById.get(id);
+                if (!food) return;   // 库里已经删了的食物画不出来，保存时后端会把它丢掉
+                const emoji = categoryById.get(food.category_id)?.emoji;
+                const chip = node('button', emoji ? `${emoji} ${food.name}` : food.name,
+                    'fma-chip' + (moverId === id ? ' active' : ''));
+                chip.type = 'button';
+                chip.addEventListener('click', () => {
+                    moverId = moverId === id ? null : id;
+                    rerender();
+                });
+                chips.append(window.FoodBadge?.attach(chip, food) || chip);
+            });
+            section.append(chips);
+            if (ids.includes(moverId)) section.append(moverEl(moverId));
+            return section;
+        }
+
+        // 「把「苹果」放进：」—— 各分组 + 移除（移除 = 「加一个食物」里不再显示它，还想用就重新添加）
+        function moverEl(id) {
+            const food = foodById.get(id);
+            const mover = node('div', '', 'fp-groups-mover');
+            mover.append(node('span', `把「${food.name}」放进：`, 'fp-groups-mover-text'));
+            groups.forEach(group => {
+                const target = node('button', group.name, 'fma-btn');
+                target.type = 'button';
+                target.addEventListener('click', () => {
+                    place(id, group);
+                    moverId = null;
+                    dirty = true;
+                    rerender();
+                });
+                mover.append(target);
+            });
+            const remove = node('button', '移除', 'fma-btn danger');
+            remove.type = 'button';
+            remove.addEventListener('click', () => {
+                place(id, null);
+                moverId = null;
+                dirty = true;
+                rerender();
+            });
+            mover.append(remove);
+            return mover;
+        }
+
+        function openAddDrawer() {
+            // 已经在分组或未分组里的不再列出来（要挪组，在弹窗里点它就行）
+            const taken = new Set(groups.flatMap(group => group.food_ids).concat(ungrouped));
+            const candidates = (context.foods || []).filter(food =>
+                food.status !== 'allergic' && !taken.has(food.id));
+            if (!candidates.length) {
+                toast('能加的食物都已经在分组里了');
+                return;
+            }
+            adding = true;
+            openFoodPicker(candidates, categories, foods => {
+                // 按品类建议落组：有对应 kind 的分组就放进去，没有（或水果这类没建议的）先记到未分组
+                foods.forEach(food => {
+                    const target = groups.find(group => group.kind && group.kind === food.picker_kind);
+                    if (target) target.food_ids.push(food.id);
+                    else ungrouped.push(food.id);
+                });
+                dirty = true;
+                rerender();
+            }, {
+                title: '添加食物',
+                onClose: () => { adding = false; sheet.focus({ preventScroll: true }); }
+            });
+        }
+
+        function newGroupEl() {
+            const row = node('div', '', 'fp-groups-new');
+            const input = node('input', '', 'fma-search');
+            input.type = 'text';
+            input.placeholder = '新分组名，如：水果';
+            input.setAttribute('aria-label', '新分组名');
+            input.maxLength = 12;   // 与后端 PICKER_GROUP_NAME_MAX 一致
+            const add = node('button', '添加分组', 'fma-btn');
+            add.type = 'button';
+            function submit() {
+                const name = (input.value || '').trim();
+                if (!name) return;
+                if (groups.length >= GROUP_LIMIT) {
+                    toast(`分组最多 ${GROUP_LIMIT} 个`);
+                    return;
+                }
+                if (groups.some(group => group.name === name)) {
+                    toast(`已经有「${name}」这个分组了`);
+                    return;
+                }
+                groups.push({ name, kind: null, food_ids: [] });
+                moverId = null;
+                dirty = true;
+                rerender();
+            }
+            add.addEventListener('click', submit);
+            input.addEventListener('keydown', event => {
+                if (event.key !== 'Enter') return;
+                event.preventDefault();
+                submit();
+            });
+            row.append(input, add);
+            return row;
+        }
+
+        render();
+        document.addEventListener('keydown', escHandler);
+        overlay.append(sheet);
+        document.body.append(overlay);
+        // 记录弹窗还开着（body 已锁滚动），这里不动 overflow，只叠一层；焦点给弹窗本身，不唤键盘
         sheet.focus({ preventScroll: true });
     }
 
@@ -649,9 +952,8 @@
             const rows = currentDishes();
             rows.forEach(dish => rowsHost.append(dishRowEl(dish)));
 
-            const add = node('button', '＋ 加一个', 'fp-add');
-            add.type = 'button';
-            add.addEventListener('click', () => {
+            // ＋加一个 → 二层抽屉。配置了常用食物分组时交给抽屉按树形显示；「管理」保存后带着新配置重开
+            function openAddPicker() {
                 const candidates = context.foods.filter(food =>
                     food.status !== 'allergic' && !currentDishes().some(dish => dish.foodId === food.id));
                 openFoodPicker(candidates, context.categories || [], foods => {
@@ -668,8 +970,15 @@
                     });
                     renderTray();
                     renderRows();
+                }, {
+                    groups: context.picker_groups,
+                    onManage: () => openGroupManager(context, { onSaved: openAddPicker })
                 });
-            });
+            }
+
+            const add = node('button', '＋ 加一个', 'fp-add');
+            add.type = 'button';
+            add.addEventListener('click', openAddPicker);
             rowsHost.append(add);
 
             function dishRowEl(dish) {

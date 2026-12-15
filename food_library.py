@@ -159,6 +159,61 @@ def required_text(data, key, label, maximum):
     return value
 
 
+# 「＋加一个」抽屉的常用食物分组：[{name, kind, food_ids}]，存 food_settings.picker_groups。
+# kind 是系统字段（主食/素菜/荤菜各一个，自定义分组为 None）：加进来的食物按品类归到对应 kind 的分组。
+# 没有这个键 = 没配置 = 抽屉照旧显示「最近吃过」
+PICKER_GROUP_KINDS = ('staple', 'vegetable', 'meat')
+PICKER_GROUP_LIMIT = 12
+PICKER_GROUP_NAME_MAX = 12
+DEFAULT_PICKER_GROUPS = (
+    {'name': '主食', 'kind': 'staple', 'food_ids': []},
+    {'name': '素菜', 'kind': 'vegetable', 'food_ids': []},
+    {'name': '荤菜', 'kind': 'meat', 'food_ids': []},
+)
+
+
+def default_picker_groups():
+    """三个空的默认分组（管理弹窗的起点），每次给新对象。"""
+    return [dict(group, food_ids=[]) for group in DEFAULT_PICKER_GROUPS]
+
+
+def normalize_picker_groups(data):
+    """校验前端提交的常用食物分组，返回可存入 food_settings 的 list。
+    一种食物只归第一处出现的分组；food_ids 这里只校验形态，还在不在库里由保存时过滤。"""
+    if not isinstance(data, list):
+        raise FoodLibraryError('常用食物分组格式错误')
+    if len(data) > PICKER_GROUP_LIMIT:
+        raise FoodLibraryError(f'分组最多 {PICKER_GROUP_LIMIT} 个')
+    groups, names, kinds, seen = [], set(), set(), set()
+    for item in data:
+        if not isinstance(item, dict):
+            raise FoodLibraryError('常用食物分组格式错误')
+        name = required_text(item, 'name', '分组名', PICKER_GROUP_NAME_MAX)
+        if name.casefold() in names:
+            raise FoodLibraryError(f'分组「{name}」重复了')
+        kind = item.get('kind')
+        if kind is not None:
+            if kind not in PICKER_GROUP_KINDS:
+                raise FoodLibraryError('常用食物分组的类型无效')
+            if kind in kinds:
+                raise FoodLibraryError('主食、素菜、荤菜这类默认分组各只能有一个')
+            kinds.add(kind)
+        ids = item.get('food_ids')
+        if not isinstance(ids, list):
+            raise FoodLibraryError(f'「{name}」里的食物格式错误')
+        food_ids = []
+        for value in ids:
+            # type 而不是 isinstance：布尔值也是 int 的子类
+            if type(value) is not int or value <= 0:
+                raise FoodLibraryError(f'「{name}」里的食物编号无效')
+            if value not in seen:
+                seen.add(value)
+                food_ids.append(value)
+        names.add(name.casefold())
+        groups.append({'name': name, 'kind': kind, 'food_ids': food_ids})
+    return groups
+
+
 class FoodLibraryStore:
     # 槽位全集（内部代号）；启用集与各槽开始时间存 food_settings.meal_slots
     ACTIVE_MEALS = ('breakfast', 'lunch', 'snack', 'dinner')
@@ -212,6 +267,16 @@ class FoodLibraryStore:
             slots.append({'key': key, 'label': SLOT_LABELS[key], 'start': start})
             previous = start
         return slots
+
+    def get_picker_groups(self, connection):
+        """「＋加一个」抽屉的常用食物分组；没配置或存的内容坏了都给 []（抽屉据此回退到「最近吃过」）。"""
+        row = connection.execute("SELECT value FROM food_settings WHERE key = 'picker_groups'").fetchone()
+        if row is None:
+            return []
+        try:
+            return normalize_picker_groups(json.loads(row['value']))
+        except (TypeError, ValueError):
+            return []
 
     def active_meals(self):
         with self.connect() as connection:

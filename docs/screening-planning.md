@@ -44,7 +44,7 @@ SQLite `baby-food.db` 版本 3（`food_library.py` 迁移）起新增 `food_reac
 | 方法 | 地址 | 内容 |
 |---|---|---|
 | GET | `/api/screening/board` | 看板数据（食物状态、轮次、反应档案、队列在列） |
-| GET/PUT | `/api/screening/settings` | 全局默认观察天数（1–7） |
+| GET/PUT | `/api/screening/settings` | 全局默认观察天数（1–7）、餐次槽 `meal_slots`、首页「＋加一个」的常用食物分组 `picker_groups`（见 [food-intake.md](food-intake.md)） |
 | POST | `/api/screening/reactions` | 记录反应（挂到最新轮次） |
 | POST | `/api/screening/verdict` | 判定：normal / allergic（症状+顺延）/ retry |
 | GET/POST/PUT/DELETE | `/api/screening/queue(/:id)` | 队列增删、↑↓排序、天数调整 |

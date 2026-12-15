@@ -6,7 +6,8 @@ import sqlite3
 
 from flask import Blueprint, current_app, jsonify, request
 
-from food_library import FAMILY_PRESETS, FoodLibraryError, FoodLibraryStore, normalize_meal_slots, slot_for_time
+from food_library import (FAMILY_PRESETS, FoodLibraryError, FoodLibraryStore, normalize_meal_slots,
+                          normalize_picker_groups, slot_for_time)
 
 
 SYMPTOMS = ('口周红疹', '荨麻疹', '呕吐', '腹泻', '便秘', '湿疹加重', '其他')
@@ -157,6 +158,7 @@ class FoodScreeningStore(FoodLibraryStore):
             return {
                 'observe_days_default': self.get_int_setting(connection, 'observe_days_default', 3, 1, 7),
                 'meal_slots': self.get_meal_slots(connection),
+                'picker_groups': self.get_picker_groups(connection),
             }
 
     def save_settings(self, data):
@@ -168,17 +170,23 @@ class FoodScreeningStore(FoodLibraryStore):
             updates['observe_days_default'] = value
         if 'meal_slots' in data:
             updates['meal_slots'] = normalize_meal_slots(data['meal_slots'])
+        if 'picker_groups' in data:
+            updates['picker_groups'] = normalize_picker_groups(data['picker_groups'])
         if not updates:
             raise FoodLibraryError('没有可保存的设置')
-        result = dict(updates)
         with self.connect() as connection:
+            if 'picker_groups' in updates:
+                # 食物可能在别的设备上被删了：配置里已不在库里的编号直接丢弃
+                known = {row['id'] for row in connection.execute('SELECT id FROM foods')}
+                for group in updates['picker_groups']:
+                    group['food_ids'] = [value for value in group['food_ids'] if value in known]
             for key, value in updates.items():
                 connection.execute(
                     'INSERT INTO food_settings (key, value) VALUES (?, ?) '
                     'ON CONFLICT(key) DO UPDATE SET value = excluded.value',
                     (key, json.dumps(value, ensure_ascii=False)),
                 )
-        return result
+        return dict(updates)
 
     # ---------- shared reads ----------
 
