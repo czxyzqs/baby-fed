@@ -22,6 +22,10 @@
 .fp-form { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--border, rgba(255, 255, 255, 0.08)); padding-top: 10px; }
 .fp-field { display: flex; align-items: center; gap: 10px; }
 .fp-field .fma-label { margin: 0; min-width: 140px; }
+/* 老年模式字放大后标签+控件在手机上一行放不下：控件整组换到下一行，不压缩步进器按钮、不把数字框顶出弹窗 */
+body.elder .fp-field { flex-wrap: wrap; }
+body.elder .fp-field > .fma-scope-date,
+body.elder .fp-field > .fp-stepper { flex-shrink: 0; }
 .fp-picker { margin: 2px 0; }
 
 /* ＋加一个：二层食物选择抽屉（叠在记录弹窗上，手机优先的固定高度骨架） */
@@ -58,7 +62,10 @@
     .fp-picker-sheet { height: min(620px, 76vh); height: min(620px, 76dvh); width: min(100%, 600px); }
     .fp-picker-chips { gap: 12px; }
 }
-body.elder .fp-picker-chips .fma-chip { font-size: 17px; padding: 14px 18px; }
+/* 老年模式：抽屉按适老规格放大（主要文字 ≥18px，chip/按钮与排敏规划页同档）；标题、搜索框、✕ 走骨架规则 */
+body.elder .fp-picker-group { font-size: 18px; }
+body.elder .fp-picker-chips .fma-chip { font-size: 20px; padding: 13px 20px; }
+body.elder .fp-picker-foot .fma-btn { padding: 16px; font-size: 20px; }
 .fp-add-batch { width: 100%; justify-content: center; margin-top: 10px; padding: 12px; font-size: 15px; }
 .fp-food-search { display: flex; flex-direction: column; gap: 6px; }
 .fp-food-search .fma-search { width: 100%; }
@@ -118,8 +125,17 @@ body.elder .fp-picker-chips .fma-chip { font-size: 17px; padding: 14px 18px; }
     color: var(--text-primary, #fff);
 }
 
-body.elder .fp-row-name { font-size: 18px; }
+body.elder .fp-row-name { font-size: 20px; }
+body.elder .fp-row-name small,
+body.elder .fp-row-hint { font-size: 15px; }
 body.elder .fp-batch-meta { font-size: 15px; }
 body.elder .fp-batches-done summary { font-size: 15px; }
 body.elder .fp-stepper .amount-btn { width: 44px; height: 44px; }
 body.elder .fp-stepper-value { font-size: 18px; }
+/* 记录弹窗的其余文字（老年模式）：这餐几点 / 餐次标签 / 计划托盘 / ＋加一个 */
+body.elder .fp-time { font-size: 18px; }
+/* 时间框随字号加宽，可用宽度与字号的比值不变：iPadOS 原生时间控件画不下会把分钟裁掉（见上） */
+body.elder .fp-time input { width: 170px; font-size: 18px; }
+body.elder .fp-slot-tag { font-size: 16px; }
+body.elder .fp-plan-tray-text { font-size: 17px; }
+body.elder .fp-add { font-size: 18px; padding: 12px 18px; }

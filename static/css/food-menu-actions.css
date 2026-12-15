@@ -79,11 +79,19 @@
 }
 .fma-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
-/* 老年模式：面板同步放大 */
-body.elder .fma-title { font-size: 20px; }
-body.elder .fma-btn { font-size: 17px; padding: 14px 16px; }
-body.elder .fma-chip { font-size: 16px; padding: 10px 16px; }
-body.elder .fma-hint { font-size: 14px; }
+/* 老年模式：面板同步放大（适老规格：主要文字 ≥18px、触控目标 ≥44px）。
+   ✕、搜索框、字段标签、作用范围原先没有放大规则，老年模式下跟正常模式一样小 */
+body.elder .fma-title { font-size: 23px; }
+/* flex-shrink:0：长标题换行时不许挤压 ✕，保证 44×44 的点按面积 */
+body.elder .fma-close { width: 44px; height: 44px; padding: 0; flex-shrink: 0; font-size: 22px; }
+body.elder .fma-btn { font-size: 20px; padding: 14px 16px; }
+body.elder .fma-chip { font-size: 18px; padding: 12px 18px; }
+body.elder .fma-hint { font-size: 17px; }
+body.elder .fma-label { font-size: 18px; }
+body.elder .fma-scope-label { font-size: 17px; }
+body.elder .fma-scope-date { padding: 11px 12px; font-size: 18px; }
+body.elder .fma-search { padding: 13px 14px; font-size: 20px; }
+body.elder .fma-toast { font-size: 17px; }
 
 /* 餐次配置弹窗的槽行（meal-config.js）：启停 + 各槽开始时间 */
 .fp-slot-rows { display: flex; flex-direction: column; gap: 8px; margin: 6px 0; }
