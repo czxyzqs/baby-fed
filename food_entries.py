@@ -24,12 +24,25 @@ MACRO_GROUPS = {
     '主食': ('谷薯类',),
 }
 MACRO_EMOJI = {'荤': '🥩', '菜': '🥬', '主食': '🍚'}
-# 「＋加一个」抽屉按品类归组的建议，与摄入汇总共用上面这份品类映射
+# 「＋加一个」抽屉按品类归组的建议：先查按品类名的名单，名单里没有的再按品类名里的字猜。
+# 名单 = 摄入汇总的 MACRO_GROUPS + 线上自己加的品类（「鱼虾贝类」拆成了鱼类/虾类，蔬菜也细分了多种，
+# 只认预置名的话 132 种食物里只有 42 种能自动归组）。只动这里的建议，摄入汇总的 MACRO_GROUPS 不变
 PICKER_KIND_BY_CATEGORY = {
     category: kind
     for kind, macro in (('meat', '荤'), ('vegetable', '菜'), ('staple', '主食'))
     for category in MACRO_GROUPS[macro]
 }
+PICKER_KIND_BY_CATEGORY.update({category: 'meat' for category in ('鱼类', '虾类')})
+PICKER_KIND_BY_CATEGORY.update({
+    category: 'vegetable'
+    for category in ('叶菜类', '根茎类', '花科类', '茄果类', '荚果类', '瓜果类', '菌类')
+})
+# 按名字猜的顺序：先荤、再主食、最后素菜（「瓜果类」这种荤素都沾的以名单为准）
+PICKER_KIND_KEYWORDS = (
+    ('meat', ('鱼', '虾', '蟹', '贝', '肉', '肝', '蛋')),
+    ('staple', ('谷', '薯', '米', '面', '麦', '粥')),
+    ('vegetable', ('菜', '菌', '菇', '茄', '根茎', '荚', '瓜')),
+)
 SPOON_EQUIV = {'一勺尖': 0.5, '一勺': 1, '两勺': 2, '三勺': 3, '半碗': 2.5, '一碗': 5}
 CN_TZ = timezone(timedelta(hours=8))
 
@@ -43,6 +56,17 @@ def valid_time(value):
     except ValueError:
         return False
     return 0 <= hour <= 23 and 0 <= minute <= 59
+
+
+def picker_kind_for(category_name):
+    """品类名 → 「＋加一个」抽屉里建议归的组（staple/vegetable/meat）；名单和关键字都不中返回 None。"""
+    if not category_name:
+        return None
+    kind = PICKER_KIND_BY_CATEGORY.get(category_name)
+    if kind:
+        return kind
+    return next((kind for kind, words in PICKER_KIND_KEYWORDS
+                 if any(word in category_name for word in words)), None)
 
 
 def gram_value(amount):
@@ -96,7 +120,7 @@ class FoodEntryStore(FoodLibraryStore):
         for food in foods:
             food['last_eaten'] = last_eaten.get(food['id'])
             # 「＋加一个」抽屉按品类归组的建议（主食/素菜/荤菜；水果等品类没有）
-            food['picker_kind'] = PICKER_KIND_BY_CATEGORY.get(category_name.get(food['category_id']))
+            food['picker_kind'] = picker_kind_for(category_name.get(food['category_id']))
             food['is_constipating'] = bool(food['is_constipating'])
             food['family_passed'] = food['id'] in family_passed
             # 家长选的排敏方式：同科已通过的食物选了严苛就按纯新对待，记录时的搭配提醒据此区分
